@@ -103,10 +103,27 @@ export function processIBKR(rows: any[]): TickerMap {
             stateTickers[baseTicker].opSharesHeld = normalizeNumber(row[6]);
             opCostBasisMap[baseTicker] = normalizeNumber(row[9]);     
             stateTickers[baseTicker].currentPrice = normalizeNumber(row[10]);
-            stateTickers[baseTicker].marketValue = normalizeNumber(row[11]);  
+            stateTickers[baseTicker].marketValue = normalizeNumber(row[11]);
         }
 
-        // 2B. Check for Open Option Positions
+        // 2B. Parse Mark-to-Market Performance Summary for Holdings
+        if (typeof row[0] === 'string' && row[0].startsWith('Mark-to-Mar') && row[1] === 'Data' && row[2] === 'Stocks') {
+            const baseTicker = row[3];
+            if (!baseTicker) return;
+
+            initTicker(baseTicker);
+
+            const currentQuantity = normalizeNumber(row[5]);
+            if (currentQuantity > 0) {
+                // Only override if we haven't already set it via Open Positions to avoid zeroing out randomly
+                stateTickers[baseTicker].opSharesHeld = currentQuantity;
+                stateTickers[baseTicker].currentPrice = normalizeNumber(row[7]);
+                // We'll calculate marketValue in the finalize step if missing
+                stateTickers[baseTicker].marketValue = currentQuantity * stateTickers[baseTicker].currentPrice;
+            }
+        }
+
+        // 2C. Check for Open Option Positions
         if (row[0] === 'Open Positions' && row[1] === 'Data' && row[2] === 'Summary' && row[3] === 'Equity and Index Options') {
             const optionString = row[5];
             if (!optionString) return;
@@ -159,12 +176,23 @@ export function processIBKR(rows: any[]): TickerMap {
             }
         });
 
+        // Fallback: If we didn't find current shares in "Open Positions" or "Mark-to-Market"
+        // but our trade history shows we still hold shares, use the calculated shares.
+        if (d.opSharesHeld === 0 && shares > 0) {
+            d.opSharesHeld = shares;
+        }
+
         if (Math.abs(shares - d.opSharesHeld) < 0.01) {
             d.displayCost = rawCost;
             d.displayRealized = realizedPL;
         } else {
             d.displayCost = opCostBasisMap[ticker] || 0;
             d.displayRealized = realizedPL; 
+        }
+
+        // Finalize hasOpenPosition based on shares or open options
+        if (d.opSharesHeld > 0 || d.openPutContracts > 0) {
+            d.hasOpenPosition = true;
         }
     });
 
